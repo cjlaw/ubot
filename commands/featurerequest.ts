@@ -1,4 +1,5 @@
 import {
+  ApplicationIntegrationType,
   EmbedBuilder,
   InteractionContextType,
   LabelBuilder,
@@ -52,12 +53,13 @@ const FAILURE_MESSAGE = "Sorry, your request couldn't be filed.";
 export const data = new SlashCommandBuilder()
   .setName("featurerequest")
   .setDescription("Submit a feature request for ubot")
-  .setContexts(InteractionContextType.Guild);
+  .setIntegrationTypes(ApplicationIntegrationType.GuildInstall)
+  .setContexts(InteractionContextType.Guild, InteractionContextType.BotDM);
 
 export async function execute(interaction: ChatInputCommandInteraction): Promise<void> {
-  if (!interaction.inGuild()) {
+  if (!interaction.inGuild() && interaction.context !== InteractionContextType.BotDM) {
     await interaction.reply({
-      content: "This command only works in the server.",
+      content: "Use this command in the server or in a direct message with ubot.",
       flags: MessageFlags.Ephemeral,
     });
     return;

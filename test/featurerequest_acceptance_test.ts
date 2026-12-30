@@ -46,15 +46,17 @@ const relTimestamp = (lastMs: number): string =>
 
 const makeUser = (id: string) => ({ id, username: `user${id}`, toString: () => `<@${id}>` });
 
-const makeCommandInteraction = (opts: { userId?: string; inGuild?: boolean; admin?: boolean } = {}) => {
+const makeCommandInteraction = (opts: { userId?: string; context?: InteractionContextType; admin?: boolean } = {}) => {
   const replies: unknown[] = [];
   const modals: unknown[] = [];
   const deferReplies: unknown[] = [];
   const editReplies: unknown[] = [];
   const userId = opts.userId ?? SUBMITTER_ID;
-  const inGuild = opts.inGuild ?? true;
+  const context = opts.context ?? InteractionContextType.Guild;
+  const inGuild = context === InteractionContextType.Guild;
   const interaction = {
     commandName: "featurerequest",
+    context,
     user: makeUser(userId),
     guildId: inGuild ? "999000999000999000" : null,
     memberPermissions: inGuild ? { has: () => opts.admin ?? false } : null,
@@ -81,6 +83,7 @@ type ChannelMode = "ok" | "fetchRejects" | "fetchNull" | "noSend" | "sendRejects
 
 const makeSubmitInteraction = (opts: {
   userId?: string;
+  context?: InteractionContextType;
   title?: string;
   description?: string;
   channel?: ChannelMode;
@@ -97,6 +100,8 @@ const makeSubmitInteraction = (opts: {
     description: opts.description ?? "It would be nice to check the weather from Discord.",
   };
   const mode = opts.channel ?? "ok";
+  const context = opts.context ?? InteractionContextType.Guild;
+  const inGuild = context === InteractionContextType.Guild;
 
   const sendableChannel = {
     id: CHANNEL_ID,
@@ -118,11 +123,12 @@ const makeSubmitInteraction = (opts: {
 
   const interaction = {
     customId: MODAL_ID,
+    context,
     user: makeUser(userId),
-    guildId: "999000999000999000",
+    guildId: inGuild ? "999000999000999000" : null,
     replied: false,
     deferred: false,
-    inGuild: () => true,
+    inGuild: () => inGuild,
     isModalSubmit: () => true,
     isChatInputCommand: () => false,
     fields: {
@@ -334,18 +340,51 @@ describe("#command: featurerequest (acceptance)", () => {
     });
   });
 
-  describe("-criterion 9: not available in DMs", () => {
-    it("criterion 9: data contexts are exactly [Guild]", () => {
-      expect(data.toJSON().contexts).to.deep.equal([InteractionContextType.Guild]);
+  describe("-bot DMs (#171)", () => {
+    const dm = { context: InteractionContextType.BotDM };
+
+    it("opens the same modal in the server and a DM with ubot", async () => {
+      const server = await runExecute();
+      const direct = await runExecute(dm);
+      expect(modalJSON(direct.modals)).to.deep.equal(modalJSON(server.modals));
+      expect(direct.replies).to.deep.equal([]);
     });
 
-    it("criterion 9: outside a guild, execute replies ephemerally that it only works in the server and opens no modal", async () => {
-      const ctx = await runExecute({ inGuild: false });
+    it("does not open a modal in other private channels", async () => {
+      const ctx = await runExecute({ context: InteractionContextType.PrivateChannel });
       expect(ctx.modals).to.deep.equal([]);
       expect(ctx.replies).to.have.lengthOf(1);
       expect(isEphemeral(ctx.replies[0])).to.equal(true);
-      expect(contentOf(ctx.replies[0]).toLowerCase()).to.include("server");
     });
+
+    it("posts the same request, only pings the maintainer and confirms privately without a link", async () => {
+      const fields = { title: "@everyone @here", description: "Please add <@&999> and <@111>" };
+      const server = await runSubmit(fields);
+      _resetCooldowns();
+      const direct = await runSubmit({ ...dm, ...fields });
+      expect(direct.fetchedIds).to.deep.equal([CHANNEL_ID]);
+      const payload = sentPayload(direct.sends);
+      expect(payload).to.deep.equal(sentPayload(server.sends));
+      expect(payload.allowedMentions).to.deep.equal({ parse: [], users: [MAINTAINER_ID] });
+      expectSubmitEphemeral(direct);
+      expect(finalSubmitReply(direct)).to.deep.equal(finalSubmitReply(server));
+    });
+
+    for (const [from, to] of [
+      [InteractionContextType.Guild, dm.context],
+      [dm.context, InteractionContextType.Guild],
+    ]) {
+      it(`shares the cooldown from ${InteractionContextType[from]} to ${InteractionContextType[to]}`, async () => {
+        const first = await runSubmit({ context: from });
+        expect(first.sends).to.have.lengthOf(1);
+        const text = expectOnCooldownReply(await runExecute({ context: to }));
+        expect(text).to.match(/<t:\d+:R>/);
+        const retry = await runSubmit({ context: to });
+        expect(retry.sends).to.deep.equal([]);
+        expectSubmitEphemeral(retry);
+        expect(contentOf(finalSubmitReply(retry))).to.equal(text);
+      });
+    }
   });
 
   describe("-criterion 2: submission posts to the channel", () => {
@@ -511,6 +550,15 @@ describe("#command: featurerequest (acceptance)", () => {
     ];
 
     for (const mode of failureModes) {
+      it(`DM: ${mode.name} -> private error and no cooldown`, async () => {
+        mode.setup();
+        const context = InteractionContextType.BotDM;
+        const ctx = await runSubmit({ context, channel: mode.channel });
+        expectCouldNotBeFiled(ctx);
+        expect(ctx.sends).to.have.lengthOf(mode.expectSendAttempt ? 1 : 0);
+        expect((await runExecute({ context })).modals).to.have.lengthOf(1);
+      });
+
       it(`criterion 8: ${mode.name} -> ephemeral "couldn't be filed" error`, async () => {
         mode.setup();
         const ctx = await runSubmit({ channel: mode.channel });
